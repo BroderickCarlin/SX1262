@@ -46,10 +46,12 @@ serialization or deserialization errors. Deserialization errors include the
 opcode and first response byte, if any. The caller must handle BUSY timing,
 IRQ waits, and the radio's required command sequence.
 
-`TcxoConfig::delay` is a 24-bit count of 15.625 µs steps; larger values are
-rejected. Status responses reject invalid operating modes and preserve
-unrecognized command-status values and the raw byte. `GetRawStatus` is
-available when the raw status byte is needed for diagnostics.
+The TCXO delay, `Timeout` and `RxDutyCycleConfig` periods (24-bit counts of
+15.625 µs steps), the RF frequency and the GFSK bit rate and deviation are
+range-checked when encoded; out-of-range values are rejected. Status responses
+reject invalid operating modes and preserve unrecognized command-status values
+and the raw byte. `GetRawStatus` is available when the raw status byte is
+needed for diagnostics.
 
 The driver is organized into modules for registers and commands:
 
