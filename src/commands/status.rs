@@ -39,6 +39,12 @@ pub enum StatusError {
     InvalidCommandStatus(CommandStatusError),
 }
 
+impl From<Infallible> for StatusError {
+    fn from(value: Infallible) -> Self {
+        match value {}
+    }
+}
+
 /// Operating mode of the device
 ///
 /// Represents the current state of the radio's state machine.
@@ -105,6 +111,13 @@ impl TryFrom<u8> for CommandStatus {
     }
 }
 
+impl CommandStatus {
+    /// Decode the command-status field of a raw radio status byte.
+    pub fn from_status_byte(status: u8) -> Result<Self, CommandStatusError> {
+        Self::try_from((status >> 1) & 0x07)
+    }
+}
+
 /// Device status information
 ///
 /// Contains the current operating mode and command processing status.
@@ -129,11 +142,10 @@ impl FromByteArray for Status {
 
     fn from_bytes(bytes: Self::Array) -> Result<Self, Self::Error> {
         let mode = (bytes[0] >> 4) & 0x7;
-        let cmd = (bytes[0] >> 1) & 0x7;
-
         Ok(Self {
             mode: OperatingMode::try_from(mode).map_err(StatusError::InvalidMode)?,
-            cmd_status: CommandStatus::try_from(cmd).map_err(StatusError::InvalidCommandStatus)?,
+            cmd_status: CommandStatus::from_status_byte(bytes[0])
+                .map_err(StatusError::InvalidCommandStatus)?,
         })
     }
 }
@@ -157,6 +169,24 @@ impl Command for GetStatus {
 
     fn id() -> Self::IdType {
         0xC0
+    }
+
+    fn invoking_parameters(self) -> Self::CommandParameters {
+        NoParameters::default()
+    }
+}
+
+/// Get the unparsed status byte, including reserved values.
+#[derive(Debug, Clone)]
+pub struct GetRawStatus;
+
+impl Command for GetRawStatus {
+    type IdType = u8;
+    type CommandParameters = NoParameters;
+    type ResponseParameters = u8;
+
+    fn id() -> Self::IdType {
+        GetStatus::id()
     }
 
     fn invoking_parameters(self) -> Self::CommandParameters {
@@ -318,6 +348,13 @@ pub struct PacketStatus {
     pub status: [u8; 3],
 }
 
+impl PacketStatus {
+    /// GFSK average RSSI in half-dBm units.
+    pub fn gfsk_rssi_avg_half_dbm(&self) -> i16 {
+        -i16::from(self.status[2])
+    }
+}
+
 impl FromByteArray for PacketStatus {
     type Error = Infallible;
     type Array = [u8; 3];
@@ -383,6 +420,8 @@ impl Command for GetPacketStatus {
 /// Contains flags for various error conditions.
 #[derive(Debug, Clone, Copy)]
 pub struct DeviceErrors {
+    /// Unmodified device error bits, including reserved bits.
+    pub raw: u16,
     /// RC64k calibration error
     pub rc64k_calib_err: bool,
     /// RC13M calibration error
@@ -402,12 +441,18 @@ pub struct DeviceErrors {
     pub pa_ramp_err: bool,
 }
 
+impl DeviceErrors {
+    /// XOSC startup error bit in the raw error flags.
+    pub const XOSC_START_ERROR: u16 = 1 << 5;
+}
+
 impl FromByteArray for DeviceErrors {
     type Error = Infallible;
     type Array = [u8; 2];
 
     fn from_bytes(bytes: Self::Array) -> Result<Self, Self::Error> {
         Ok(Self {
+            raw: u16::from_be_bytes(bytes),
             rc64k_calib_err: bytes[1] & 0b1 != 0,
             rc13m_calib_err: bytes[1] & 0b10 != 0,
             pll_calib_err: bytes[1] & 0b100 != 0,
@@ -469,29 +514,6 @@ impl Command for GetDeviceErrors {
     }
 }
 
-/// ClearDeviceErrors response
-///
-/// Contains the two status bytes returned by the command.
-#[derive(Debug, Clone, Copy)]
-pub struct ClearDeviceErrorsResponse {
-    /// First status byte
-    pub status_1: Status,
-    /// Second status byte
-    pub status_2: Status,
-}
-
-impl FromByteArray for ClearDeviceErrorsResponse {
-    type Error = StatusError;
-    type Array = [u8; 2];
-
-    fn from_bytes(bytes: Self::Array) -> Result<Self, Self::Error> {
-        Ok(Self {
-            status_1: Status::from_bytes([bytes[0]])?,
-            status_2: Status::from_bytes([bytes[1]])?,
-        })
-    }
-}
-
 /// ClearDeviceErrors command (0x07)
 ///
 /// Clears all device error flags.
@@ -505,15 +527,15 @@ pub struct ClearDeviceErrors;
 
 impl Command for ClearDeviceErrors {
     type IdType = u8;
-    type CommandParameters = NoParameters;
-    type ResponseParameters = ClearDeviceErrorsResponse;
+    type CommandParameters = regiface::Zeros<2>;
+    type ResponseParameters = NoParameters;
 
     fn id() -> Self::IdType {
         0x07
     }
 
     fn invoking_parameters(self) -> Self::CommandParameters {
-        NoParameters::default()
+        regiface::Zeros::default()
     }
 }
 
@@ -541,11 +563,10 @@ impl FromByteArray for Stats {
     type Array = [u8; 6];
 
     fn from_bytes(bytes: Self::Array) -> Result<Self, Self::Error> {
-        // These really are infallible, so we can use unwrap_unchecked.
         Ok(Self {
-            packets_received: u16::from_be_bytes(bytes[0..2].try_into().unwrap_unchecked()),
-            packets_crc_error: u16::from_be_bytes(bytes[2..4].try_into().unwrap_unchecked()),
-            packets_header_error: u16::from_be_bytes(bytes[4..6].try_into().unwrap_unchecked()),
+            packets_received: u16::from_be_bytes([bytes[0], bytes[1]]),
+            packets_crc_error: u16::from_be_bytes([bytes[2], bytes[3]]),
+            packets_header_error: u16::from_be_bytes([bytes[4], bytes[5]]),
         })
     }
 }
