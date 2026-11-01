@@ -53,6 +53,10 @@ reject invalid operating modes and preserve unrecognized command-status values
 and the raw byte. `GetRawStatus` is available when the raw status byte is
 needed for diagnostics.
 
+Helpers such as `ImageCalibConfig::for_frequency_hz`,
+`PreambleDetectorLength::longest_within` and `WhiteningInitialValue::with_seed`
+are described in the API docs.
+
 The driver is organized into modules for registers and commands:
 
 - **device**: Main interface for hardware interaction
