@@ -635,8 +635,10 @@ impl ImageCalibConfig {
     /// Calibration for receiving or transmitting at `frequency_hz`.
     ///
     /// Frequencies inside a datasheet ISM band use that band's values. Semtech does not
-    /// publish values for other frequencies, so those calibrate ±4 MHz around the
-    /// frequency, like RadioLib does; the result is not vendor-validated.
+    /// publish values for other frequencies, so for those this passes ±4 MHz around the
+    /// frequency to [`Self::covering`], like RadioLib does. The margin and rounding added
+    /// there widen the calibrated range to at least ±5 MHz. The result is not
+    /// vendor-validated.
     ///
     /// The frequency should be within [`RfFrequencyConfig::FREQUENCY_HZ`].
     ///
