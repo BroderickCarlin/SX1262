@@ -22,23 +22,40 @@ A type-safe embedded-hal driver for the Semtech SX1261/2 sub-GHz radio transceiv
 The main entry point is the `Device` type which wraps an SPI interface and provides methods for register access and command execution:
 
 ```rust
-use sx1262::{Device, commands::operational::SetStandby};
+use sx1262::{Device, Error, LoraSyncWord, SetStandby, StandbyConfig};
 use embedded_hal::spi::SpiDevice;
 
-fn configure_radio<SPI: SpiDevice>(spi: SPI) -> Result<Device<SPI>, SPI::Error> {
+fn configure_radio<SPI: SpiDevice>(spi: SPI) -> Result<Device<SPI>, Error<SPI::Error>> {
     // Create new device instance
     let mut device = Device::new(spi);
-    
-    // Read/write registers
-    let reg_value: /* register type */ = device.read_register()?;
-    device.write_register(/* register */)?;
-    
+
     // Execute commands
-    let cmd_resp = device.execute_command(/* command */)?;
-    
+    device.execute_command(SetStandby { config: StandbyConfig::Rc })?;
+
+    // Read/write registers
+    let mut sync_word: LoraSyncWord = device.read_register()?;
+    sync_word.value = 0x3444;
+    device.write_register(sync_word)?;
+
     Ok(device)
 }
 ```
+
+SPI errors are preserved; invalid command parameters and responses return
+serialization or deserialization errors. Deserialization errors include the
+opcode and first response byte, if any. The caller must handle BUSY timing,
+IRQ waits, and the radio's required command sequence.
+
+The TCXO delay, `Timeout` and `RxDutyCycleConfig` periods (24-bit counts of
+15.625 µs steps), the RF frequency and the GFSK bit rate and deviation are
+range-checked when encoded; out-of-range values are rejected. Status responses
+reject invalid operating modes and preserve unrecognized command-status values
+and the raw byte. `GetRawStatus` is available when the raw status byte is
+needed for diagnostics.
+
+Helpers such as `ImageCalibConfig::for_frequency_hz`,
+`PreambleDetectorLength::longest_within` and `WhiteningInitialValue::with_seed`
+are described in the API docs.
 
 The driver is organized into modules for registers and commands:
 

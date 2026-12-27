@@ -152,21 +152,31 @@ impl Command for SetFs {
     }
 }
 
+/// Timer value exceeds the 24-bit range of the radio's timeout fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidTimeout;
+
+fn timer_bytes(steps: u32) -> Result<[u8; 3], InvalidTimeout> {
+    if steps > 0x00ff_ffff {
+        return Err(InvalidTimeout);
+    }
+    let [_, high, mid, low] = steps.to_be_bytes();
+    Ok([high, mid, low])
+}
+
 /// Timeout configuration for Tx/Rx operations
 ///
 /// Used to automatically terminate TX/RX operations
-/// after specified period.
+/// after specified period. Values above 24 bits are rejected.
 #[derive(Debug, Clone, Copy)]
 pub struct Timeout(pub u32);
 
 impl ToByteArray for Timeout {
-    type Error = Infallible;
+    type Error = InvalidTimeout;
     type Array = [u8; 3];
 
     fn to_bytes(self) -> Result<Self::Array, Self::Error> {
-        let mut bytes = [0u8; 3];
-        bytes.copy_from_slice(&self.0.to_be_bytes()[1..4]);
-        Ok(bytes)
+        timer_bytes(self.0)
     }
 }
 
@@ -305,7 +315,8 @@ impl Command for StopTimerOnPreamble {
 
 /// RxDutyCycle configuration
 ///
-/// Controls periodic wake-up for packet reception.
+/// Controls periodic wake-up for packet reception. Both periods are
+/// 24-bit values; larger values are rejected.
 #[derive(Debug, Clone, Copy)]
 pub struct RxDutyCycleConfig {
     /// RX period in steps of 15.625 μs
@@ -318,14 +329,13 @@ pub struct RxDutyCycleConfig {
 }
 
 impl ToByteArray for RxDutyCycleConfig {
-    type Error = Infallible;
-    type Array = [u8; 8];
+    type Error = InvalidTimeout;
+    type Array = [u8; 6];
 
     fn to_bytes(self) -> Result<Self::Array, Self::Error> {
-        let mut bytes = [0u8; 8];
-        bytes[0..4].copy_from_slice(&self.rx_period.to_be_bytes());
-        bytes[4..8].copy_from_slice(&self.sleep_period.to_be_bytes());
-        Ok(bytes)
+        let [r0, r1, r2] = timer_bytes(self.rx_period)?;
+        let [s0, s1, s2] = timer_bytes(self.sleep_period)?;
+        Ok([r0, r1, r2, s0, s1, s2])
     }
 }
 
@@ -558,12 +568,94 @@ impl Command for Calibrate {
 /// Image calibration configuration
 ///
 /// Defines frequency range for image calibration.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageCalibConfig {
     /// Start frequency code
     pub freq1: u8,
     /// Stop frequency code
     pub freq2: u8,
+}
+
+impl ImageCalibConfig {
+    /// Calibration for the 430–440 MHz band (datasheet table 9-2).
+    pub const BAND_430_440_MHZ: Self = Self {
+        freq1: 0x6b,
+        freq2: 0x6f,
+    };
+    /// Calibration for the 470–510 MHz band (datasheet table 9-2).
+    pub const BAND_470_510_MHZ: Self = Self {
+        freq1: 0x75,
+        freq2: 0x81,
+    };
+    /// Calibration for the 779–787 MHz band (datasheet table 9-2).
+    pub const BAND_779_787_MHZ: Self = Self {
+        freq1: 0xc1,
+        freq2: 0xc5,
+    };
+    /// Calibration for the 863–870 MHz band (datasheet table 9-2).
+    pub const BAND_863_870_MHZ: Self = Self {
+        freq1: 0xd7,
+        freq2: 0xdb,
+    };
+    /// Calibration for the 902–928 MHz band (datasheet table 9-2, power-on default).
+    pub const BAND_902_928_MHZ: Self = Self {
+        freq1: 0xe1,
+        freq2: 0xe9,
+    };
+
+    /// Half-width of the window calibrated around a frequency outside the datasheet bands.
+    const FALLBACK_MARGIN_HZ: u32 = 4_000_000;
+
+    /// Calibration covering `min_hz..=max_hz`.
+    ///
+    /// The codes count 4 MHz steps. Both are odd: `freq1` is rounded down and `freq2` up,
+    /// starting 1 MHz outside the range. This formula reproduces every row of the
+    /// datasheet's ISM band table, so it is also what RadioLib uses for other ranges.
+    pub const fn covering(min_hz: u32, max_hz: u32) -> Self {
+        let mut freq1 = min_hz.saturating_sub(1_000_000) / 4_000_000;
+        let mut freq2 = max_hz.saturating_add(1_000_000).div_ceil(4_000_000);
+        if freq2 > 255 {
+            freq2 = 255;
+        }
+        if freq1 > 255 {
+            freq1 = 255;
+        }
+        if freq1 & 1 == 0 {
+            freq1 = freq1.saturating_sub(1);
+        }
+        if freq2 & 1 == 0 {
+            freq2 += 1;
+        }
+        Self {
+            freq1: freq1 as u8,
+            freq2: freq2 as u8,
+        }
+    }
+
+    /// Calibration for receiving or transmitting at `frequency_hz`.
+    ///
+    /// Frequencies inside a datasheet ISM band use that band's values. Semtech does not
+    /// publish values for other frequencies, so for those this passes ±4 MHz around the
+    /// frequency to [`Self::covering`], like RadioLib does. The margin and rounding added
+    /// there widen the calibrated range to at least ±5 MHz. The result is not
+    /// vendor-validated.
+    ///
+    /// The frequency should be within [`RfFrequencyConfig::FREQUENCY_HZ`].
+    ///
+    /// [`RfFrequencyConfig::FREQUENCY_HZ`]: super::rf::RfFrequencyConfig::FREQUENCY_HZ
+    pub const fn for_frequency_hz(frequency_hz: u32) -> Self {
+        match frequency_hz {
+            430_000_000..=440_000_000 => Self::BAND_430_440_MHZ,
+            470_000_000..=510_000_000 => Self::BAND_470_510_MHZ,
+            779_000_000..=787_000_000 => Self::BAND_779_787_MHZ,
+            863_000_000..=870_000_000 => Self::BAND_863_870_MHZ,
+            902_000_000..=928_000_000 => Self::BAND_902_928_MHZ,
+            _ => Self::covering(
+                frequency_hz.saturating_sub(Self::FALLBACK_MARGIN_HZ),
+                frequency_hz.saturating_add(Self::FALLBACK_MARGIN_HZ),
+            ),
+        }
+    }
 }
 
 impl ToByteArray for ImageCalibConfig {
